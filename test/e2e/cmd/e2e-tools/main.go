@@ -17,7 +17,9 @@ limitations under the License.
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -32,6 +34,7 @@ import (
 	"time"
 
 	"github.com/kubernetes-csi/csi-driver-iscsi/test/e2e/probe"
+	"github.com/kubernetes-csi/csi-driver-iscsi/test/e2e/recovery"
 	"github.com/kubernetes-csi/csi-driver-iscsi/test/e2e/workload"
 )
 
@@ -60,6 +63,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	progress := flags.String("progress", "/tmp/io-progress", "progress file outside the mounted volume")
 	budget := flags.Duration("timeout", 10*time.Second, "operation deadline")
 	address := flags.String("address", "", "target host:port")
+	socket := flags.String("socket", "/csi/csi.sock", "CSI driver socket")
 	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 {
 		return 2
 	}
@@ -67,6 +71,24 @@ func run(args []string, stdout, stderr io.Writer) int {
 	defer cancel()
 	var err error
 	switch mode {
+	case "install":
+		if *path == "" {
+			return 2
+		}
+		var binary string
+		binary, err = os.Executable()
+		if err == nil {
+			err = install(binary, *path)
+		}
+	case "btrfs-recovery", "removal-recovery":
+		if *address == "" || *iqn == "" || *volume == "" || *budget <= 0 {
+			return 2
+		}
+		operation, cancel := context.WithTimeout(ctx, *budget)
+		defer cancel()
+		err = recovery.Run(operation, mode, *socket, *address, *iqn, *volume, stdout)
+	case "recovery-unmount":
+		err = recovery.Unmount(*directory)
 	case "prerequisites":
 		err = probe.Prerequisites(*root)
 		if err == nil {
@@ -145,4 +167,71 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// install publishes a complete executable without replacing any existing target.
+// The destination directory is the init container's private, shared emptyDir.
+func install(source, target string) (result error) {
+	input, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	// Stage on the same filesystem. A killed copy can leave only a private
+	// temporary file, so the next init-container attempt can still install.
+	output, err := os.CreateTemp(filepath.Dir(target), ".e2e-tools-*")
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, os.Remove(output.Name())) }()
+	digest := sha256.New()
+	_, copyErr := io.Copy(io.MultiWriter(output, digest), input)
+	if copyErr == nil {
+		copyErr = output.Chmod(0755)
+	}
+	if copyErr == nil {
+		copyErr = output.Sync()
+	}
+	if err := errors.Join(copyErr, output.Close()); err != nil {
+		return err
+	}
+	// Unlike Rename, Link atomically publishes without overwriting a target,
+	// including a symlink or a file installed by a concurrent retry.
+	if err := os.Link(output.Name(), target); err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		return checkInstalled(target, digest.Sum(nil))
+	}
+	return nil
+}
+
+func checkInstalled(target string, want []byte) error {
+	info, err := os.Lstat(target)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return fmt.Errorf("installation target %s is not a regular executable", target)
+	}
+	input, err := os.Open(target)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	opened, err := input.Stat()
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, opened) {
+		return fmt.Errorf("installation target %s changed while opening", target)
+	}
+	digest := sha256.New()
+	if _, err := io.Copy(digest, input); err != nil {
+		return err
+	}
+	if !bytes.Equal(digest.Sum(nil), want) {
+		return fmt.Errorf("installation target %s has different contents", target)
+	}
+	return nil
 }
