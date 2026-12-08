@@ -111,9 +111,12 @@ func ShowInterface(iface string) (string, error) {
 func CreateDBEntry(tgtIQN, portal, iFace string, sessionSecrets Secrets) error {
 	klog.V(2).Infof("Begin CreateDBEntry...")
 	baseArgs := []string{"-m", "node", "-T", tgtIQN, "-p", portal}
-	_, err := iscsiCmd(append(baseArgs, "-I", iFace, "-o", "new")...)
+	// "-o new" resets an existing record to iscsid.conf defaults, so only create a missing one.
+	_, err := iscsiCmd(append(baseArgs, "-I", iFace)...)
 	if err != nil {
-		return err
+		if _, err = iscsiCmd(append(baseArgs, "-I", iFace, "-o", "new")...); err != nil {
+			return err
+		}
 	}
 
 	if sessionSecrets.SecretsType == "chap" {

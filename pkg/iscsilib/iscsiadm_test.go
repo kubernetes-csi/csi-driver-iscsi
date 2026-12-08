@@ -229,6 +229,7 @@ func TestDiscoverTargetCHAP(t *testing.T) {
 		chapDiscovery   bool
 		chapSession     bool
 		noSecrets       bool
+		nodeExists      bool
 		wantNewNode     bool
 		wantSessionAuth bool
 	}{
@@ -236,6 +237,8 @@ func TestDiscoverTargetCHAP(t *testing.T) {
 		{name: "session CHAP only", chapSession: true, wantNewNode: true, wantSessionAuth: true},
 		{name: "discovery and session CHAP", chapDiscovery: true, chapSession: true, wantNewNode: true, wantSessionAuth: true},
 		{name: "session CHAP without secrets", chapSession: true, noSecrets: true},
+		{name: "session CHAP with existing node record", chapSession: true, nodeExists: true, wantSessionAuth: true},
+		{name: "discovery CHAP with existing node record", chapDiscovery: true, nodeExists: true},
 	}
 
 	defer func(orig func(string, []string, time.Duration) ([]byte, error)) { execWithTimeout = orig }(execWithTimeout)
@@ -245,6 +248,9 @@ func TestDiscoverTargetCHAP(t *testing.T) {
 			var calls [][]string
 			execWithTimeout = func(_ string, args []string, _ time.Duration) ([]byte, error) {
 				calls = append(calls, args)
+				if slices.Contains(args, "node") && !slices.Contains(args, "-o") && !test.nodeExists {
+					return nil, errors.New("exit status 21")
+				}
 				return nil, nil
 			}
 
