@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -216,6 +217,88 @@ func TestLogoutNoMatchingObjectsPortalIdentity(t *testing.T) {
 			t.Setenv("ISCSI_TEST_SESSIONS", "tcp: [1] "+tc.session+",1 iqn.test")
 			if err := Logout("iqn.test", tc.portal); (err != nil) != tc.wantError {
 				t.Fatalf("Logout(%q), session %q: %v; want error %v", tc.portal, tc.session, err, tc.wantError)
+			}
+		})
+	}
+}
+
+func TestDiscoverTargetCHAP(t *testing.T) {
+	chap := Secrets{SecretsType: "chap", UserName: "user", Password: "pass"}
+	tests := []struct {
+		name            string
+		chapDiscovery   bool
+		chapSession     bool
+		noSecrets       bool
+		nodeExists      bool
+		lookupFails     bool
+		wantErr         bool
+		wantNewNode     bool
+		wantSessionAuth bool
+	}{
+		{name: "discovery CHAP only", chapDiscovery: true, wantNewNode: true},
+		{name: "session CHAP only", chapSession: true, wantNewNode: true, wantSessionAuth: true},
+		{name: "discovery and session CHAP", chapDiscovery: true, chapSession: true, wantNewNode: true, wantSessionAuth: true},
+		{name: "session CHAP without secrets", chapSession: true, noSecrets: true},
+		{name: "session CHAP with existing node record", chapSession: true, nodeExists: true, wantSessionAuth: true},
+		{name: "discovery CHAP with existing node record", chapDiscovery: true, nodeExists: true},
+		{name: "node record lookup fails", chapSession: true, lookupFails: true, wantErr: true},
+	}
+	noRecord, lookupTimeout := exitStatus(t, 21), context.DeadlineExceeded
+
+	defer func(orig func(string, []string, time.Duration) ([]byte, error)) { execWithTimeout = orig }(execWithTimeout)
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var calls [][]string
+			execWithTimeout = func(_ string, args []string, _ time.Duration) ([]byte, error) {
+				calls = append(calls, args)
+				if slices.Contains(args, "node") && !slices.Contains(args, "-o") {
+					if test.lookupFails {
+						return nil, lookupTimeout
+					}
+					if !test.nodeExists {
+						return nil, noRecord
+					}
+				}
+				return nil, nil
+			}
+
+			c := Connector{
+				DoDiscovery:     true,
+				DoCHAPDiscovery: test.chapDiscovery,
+				DoCHAPSession:   test.chapSession,
+			}
+			if !test.noSecrets {
+				c.DiscoverySecrets = chap
+				c.SessionSecrets = chap
+			}
+			err := c.discoverTarget("iqn.2016-09.com.example:target", "default", "10.0.0.1:3260")
+			if (err != nil) != test.wantErr {
+				t.Fatalf("discoverTarget() error = %v, wantErr %v", err, test.wantErr)
+			}
+
+			newNode, sessionAuth := false, false
+			for _, args := range calls {
+				cmd := strings.Join(args, " ")
+				if slices.Contains(args, "node") && strings.Contains(cmd, "discovery.sendtargets.auth.") {
+					t.Errorf("discovery CHAP set on node record: iscsiadm %s", cmd)
+				}
+				if slices.Contains(args, "node") && strings.Contains(cmd, "-o new") {
+					newNode = true
+				}
+				if slices.Contains(args, "node") && strings.Contains(cmd, "node.session.auth.username") {
+					sessionAuth = true
+					// Empty incoming credentials must still be written to clear old mutual-CHAP ones.
+					if !slices.Contains(args, "node.session.auth.username_in") || !slices.Contains(args, "node.session.auth.password_in") {
+						t.Errorf("incoming CHAP credentials not set: iscsiadm %s", cmd)
+					}
+				}
+			}
+			if newNode != test.wantNewNode {
+				t.Errorf("node record created = %v, want %v", newNode, test.wantNewNode)
+			}
+			if sessionAuth != test.wantSessionAuth {
+				t.Errorf("session CHAP set on node record = %v, want %v", sessionAuth, test.wantSessionAuth)
 			}
 		})
 	}
