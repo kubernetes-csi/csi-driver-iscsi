@@ -113,10 +113,13 @@ func CreateDBEntry(tgtIQN, portal, iFace string, sessionSecrets Secrets) error {
 	baseArgs := []string{"-m", "node", "-T", tgtIQN, "-p", portal}
 	// "-o new" resets an existing record to iscsid.conf defaults, so only create a missing one.
 	_, err := iscsiCmd(append(baseArgs, "-I", iFace)...)
-	if err != nil {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 21 { // no matching node record
 		if _, err = iscsiCmd(append(baseArgs, "-I", iFace, "-o", "new")...); err != nil {
 			return err
 		}
+	} else if err != nil {
+		return fmt.Errorf("failed to look up node record: %w", err)
 	}
 
 	if sessionSecrets.SecretsType == "chap" {
@@ -176,13 +179,10 @@ func createCHAPEntries(baseArgs []string, secrets Secrets, discovery bool) error
 			"-n", "node.session.auth.authmethod", "-v", "CHAP",
 			"-n", "node.session.auth.username", "-v", secrets.UserName,
 			"-n", "node.session.auth.password", "-v", secrets.Password,
+			// Set even when empty: an existing node record may still hold mutual-CHAP credentials.
+			"-n", "node.session.auth.username_in", "-v", secrets.UserNameIn,
+			"-n", "node.session.auth.password_in", "-v", secrets.PasswordIn,
 		}...)
-		if secrets.UserNameIn != "" {
-			args = append(args, []string{"-n", "node.session.auth.username_in", "-v", secrets.UserNameIn}...)
-		}
-		if secrets.PasswordIn != "" {
-			args = append(args, []string{"-n", "node.session.auth.password_in", "-v", secrets.PasswordIn}...)
-		}
 	}
 
 	_, err := iscsiCmd(args...)

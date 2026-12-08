@@ -230,6 +230,8 @@ func TestDiscoverTargetCHAP(t *testing.T) {
 		chapSession     bool
 		noSecrets       bool
 		nodeExists      bool
+		lookupFails     bool
+		wantErr         bool
 		wantNewNode     bool
 		wantSessionAuth bool
 	}{
@@ -239,7 +241,9 @@ func TestDiscoverTargetCHAP(t *testing.T) {
 		{name: "session CHAP without secrets", chapSession: true, noSecrets: true},
 		{name: "session CHAP with existing node record", chapSession: true, nodeExists: true, wantSessionAuth: true},
 		{name: "discovery CHAP with existing node record", chapDiscovery: true, nodeExists: true},
+		{name: "node record lookup fails", chapSession: true, lookupFails: true, wantErr: true},
 	}
+	noRecord, lookupTimeout := exitStatus(t, 21), context.DeadlineExceeded
 
 	defer func(orig func(string, []string, time.Duration) ([]byte, error)) { execWithTimeout = orig }(execWithTimeout)
 
@@ -248,8 +252,13 @@ func TestDiscoverTargetCHAP(t *testing.T) {
 			var calls [][]string
 			execWithTimeout = func(_ string, args []string, _ time.Duration) ([]byte, error) {
 				calls = append(calls, args)
-				if slices.Contains(args, "node") && !slices.Contains(args, "-o") && !test.nodeExists {
-					return nil, errors.New("exit status 21")
+				if slices.Contains(args, "node") && !slices.Contains(args, "-o") {
+					if test.lookupFails {
+						return nil, lookupTimeout
+					}
+					if !test.nodeExists {
+						return nil, noRecord
+					}
 				}
 				return nil, nil
 			}
@@ -263,8 +272,9 @@ func TestDiscoverTargetCHAP(t *testing.T) {
 				c.DiscoverySecrets = chap
 				c.SessionSecrets = chap
 			}
-			if err := c.discoverTarget("iqn.2016-09.com.example:target", "default", "10.0.0.1:3260"); err != nil {
-				t.Fatalf("discoverTarget() error = %v", err)
+			err := c.discoverTarget("iqn.2016-09.com.example:target", "default", "10.0.0.1:3260")
+			if (err != nil) != test.wantErr {
+				t.Fatalf("discoverTarget() error = %v, wantErr %v", err, test.wantErr)
 			}
 
 			newNode, sessionAuth := false, false
@@ -278,6 +288,10 @@ func TestDiscoverTargetCHAP(t *testing.T) {
 				}
 				if slices.Contains(args, "node") && strings.Contains(cmd, "node.session.auth.username") {
 					sessionAuth = true
+					// Empty incoming credentials must still be written to clear old mutual-CHAP ones.
+					if !slices.Contains(args, "node.session.auth.username_in") || !slices.Contains(args, "node.session.auth.password_in") {
+						t.Errorf("incoming CHAP credentials not set: iscsiadm %s", cmd)
+					}
 				}
 			}
 			if newNode != test.wantNewNode {
