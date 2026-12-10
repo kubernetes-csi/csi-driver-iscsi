@@ -1,1 +1,7 @@
 CVE-2020-8559
+
+# GO-2026-7038 affects the JSON v2 decoder, which requires GOEXPERIMENT=jsonv2
+# on Go 1.26. The Trivy build uses Go 1.26.12 without that experiment.
+# Reassess before enabling jsonv2 or changing the Go version.
+# https://pkg.go.dev/vuln/GO-2026-7038
+CVE-2026-97050 exp:2027-01-10
