@@ -86,7 +86,7 @@ require (
 
 require (
 	github.com/onsi/ginkgo/v2 v2.37.0
-	github.com/onsi/gomega v1.44.0
+	github.com/onsi/gomega v1.45.0
 	golang.org/x/sys v0.51.0
 	k8s.io/api v0.32.10
 	k8s.io/apimachinery v0.32.10
